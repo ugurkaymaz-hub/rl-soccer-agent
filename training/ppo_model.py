@@ -13,17 +13,17 @@ class SoccerImitationEnv(gym.Env):
     def __init__(self, real_data, ball_data, opp_data):
         super(SoccerImitationEnv, self).__init__()
         
-        self.real_data = real_data  # Taklit edilecek gerçek oyuncu
-        self.ball_data = ball_data  # Top verisi
-        self.opp_data = opp_data    # Rakip oyuncular listesi (2 tane olmalı)
+        self.real_data = real_data
+        self.ball_data = ball_data
+        self.opp_data = opp_data
         self.current_frame = 0
         
-        # Observation: [agent_x, agent_y, ball_x, ball_y, opp1_x, opp1_y, opp2_x, opp2_y]
-
+        # Observation space
         self.observation_space = spaces.Box(
             low=-4000, high=4000, shape=(8,), dtype=np.float32
         )
         
+        # Action space: [x_direction, y_direction, rotation]
         self.action_space = spaces.Box(
             low=np.array([-1.0, -1.0, -180.0], dtype=np.float32),
             high=np.array([1.0, 1.0, 180.0], dtype=np.float32),
@@ -35,6 +35,14 @@ class SoccerImitationEnv(gym.Env):
             self.real_data.iloc[0]["position_x"],
             self.real_data.iloc[0]["position_y"]
         ], dtype=np.float32)
+        
+        # Fiziksel hareket değişkenleri
+        self.velocity = np.zeros(2, dtype=np.float32)  # mevcut hız
+        self.prev_action = np.zeros(3, dtype=np.float32)  # smooth için önceki aksiyon
+
+        # Limitler
+        self.max_speed = 50.0     # Frame başına maksimum hız (piksel)
+        self.max_accel = 10.0     # Frame başına maksimum hız değişimi (ivme)
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -43,69 +51,53 @@ class SoccerImitationEnv(gym.Env):
             self.real_data.iloc[0]["position_x"],
             self.real_data.iloc[0]["position_y"]
         ], dtype=np.float32)
-        obs = self._get_obs()
-        return obs, {}
+        self.velocity = np.zeros(2, dtype=np.float32)
+        self.prev_action = np.zeros(3, dtype=np.float32)
+        return self._get_obs(), {}
 
     def _get_obs(self):
-        # Top pozisyonu
         ball_pos = self.ball_data.iloc[min(self.current_frame, len(self.ball_data) - 1)][["position_x", "position_y"]].values
-        
-        # Rakip oyuncular pozisyonu (2 tane olmalı)
         opp_pos = []
         for df in self.opp_data:
             idx = min(self.current_frame, len(df) - 1)
             opp_pos.extend(df.iloc[idx][["position_x", "position_y"]].values)
-        
         return np.concatenate([self.agent_pos, ball_pos, opp_pos]).astype(np.float32)
 
     def step(self, action):
-        # Continuous action: [x_direction, y_direction, rotation_angle]
-        x_dir = float(action[0])      # -1 ile 1 arası
-        y_dir = float(action[1])      # -1 ile 1 arası
-        rotation = float(action[2])   # -180 ile 180 arası (şimdilik kullanmayabilirsin)
+        # Smooth action filtering
+        alpha = 0.2
+        smoothed_action = alpha * action + (1 - alpha) * self.prev_action
+        self.prev_action = smoothed_action
 
-        # Normalize edilirse daha düzgün olur (opsiyonel)
-        # vec = np.array([x_dir, y_dir], dtype=np.float32)
-        # norm = np.linalg.norm(vec)
-        # if norm > 1:
-        #     vec /= norm
-        # x_dir, y_dir = vec
+        # Ayrıştır
+        x_dir = float(smoothed_action[0])
+        y_dir = float(smoothed_action[1])
+
+        # Hareket vektörü
+        move_vec = np.array([x_dir, y_dir], dtype=np.float32)
+
+        # Normalize edelim (maksimum uzunluk = 1)
+        norm = np.linalg.norm(move_vec)
+        if norm > 0:
+            move_vec /= norm
+
+        # Sabit hız (futbolcunun max hızı)
+        max_move_per_step = 30.0  # bir frame'de en fazla bu kadar hareket
+        move_vec *= max_move_per_step
 
         # Pozisyonu güncelle
-        speed = 50.0
-        self.agent_pos[0] += x_dir * speed
-        self.agent_pos[1] += y_dir * speed
-
-        # Ödül: gerçek oyuncuya yakın olma
-        # Maksimum mesafe (saha boyutu)
-        max_distance = 4000
+        self.agent_pos += move_vec
 
         # Gerçek oyuncu pozisyonu
         idx_real = min(self.current_frame, len(self.real_data) - 1)
         real_pos = self.real_data.iloc[idx_real][["position_x", "position_y"]].values
-
-        # Mesafe hatası
         pos_error = np.linalg.norm(self.agent_pos - real_pos)
 
-        if pos_error > 500:
-            speed = 200.0  # uzaksa hızlı
-        elif pos_error > 100:
-            speed = 100.0  # orta mesafede orta hız
-        else:
-            speed = 20.0   # çok yakınsa yavaş
-
-        # Normalize edilmiş negatif ödül
-        dist_reward = -(pos_error / max_distance)  # -1 ile 0 arası
-
-        # Hedefe çok yakınsa bonus
-        if pos_error < 100:  # 100 birimden az fark varsa
-            close_bonus = 0.05
-        else:
-            close_bonus = 0.0
-
-        # Nihai ödül
-        reward = dist_reward + close_bonus
-        reward = np.clip(reward, -1, 1)
+        # Ödül
+        max_distance = 4000
+        dist_reward = -(pos_error / max_distance)
+        close_bonus = 0.05 if pos_error < 100 else 0.0
+        reward = np.clip(dist_reward + close_bonus, -1, 1)
 
         # Frame ilerlet
         self.current_frame += 1
