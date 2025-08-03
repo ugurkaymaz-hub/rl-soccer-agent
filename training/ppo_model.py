@@ -72,16 +72,40 @@ class SoccerImitationEnv(gym.Env):
         # x_dir, y_dir = vec
 
         # Pozisyonu güncelle
-        speed = 300.0
+        speed = 50.0
         self.agent_pos[0] += x_dir * speed
         self.agent_pos[1] += y_dir * speed
 
         # Ödül: gerçek oyuncuya yakın olma
+        # Maksimum mesafe (saha boyutu)
+        max_distance = 4000
+
+        # Gerçek oyuncu pozisyonu
         idx_real = min(self.current_frame, len(self.real_data) - 1)
         real_pos = self.real_data.iloc[idx_real][["position_x", "position_y"]].values
+
+        # Mesafe hatası
         pos_error = np.linalg.norm(self.agent_pos - real_pos)
-        reward = -pos_error/1000
-        reward = np.clip(reward, -10, 10)
+
+        if pos_error > 500:
+            speed = 200.0  # uzaksa hızlı
+        elif pos_error > 100:
+            speed = 100.0  # orta mesafede orta hız
+        else:
+            speed = 20.0   # çok yakınsa yavaş
+
+        # Normalize edilmiş negatif ödül
+        dist_reward = -(pos_error / max_distance)  # -1 ile 0 arası
+
+        # Hedefe çok yakınsa bonus
+        if pos_error < 100:  # 100 birimden az fark varsa
+            close_bonus = 0.05
+        else:
+            close_bonus = 0.0
+
+        # Nihai ödül
+        reward = dist_reward + close_bonus
+        reward = np.clip(reward, -1, 1)
 
         # Frame ilerlet
         self.current_frame += 1
@@ -119,7 +143,7 @@ env = Monitor(env, filename=monitor_filename)
 model = PPO(
     "MlpPolicy",
     env,
-    verbose=1,
+    verbose=1
 )
 
 # Eğit

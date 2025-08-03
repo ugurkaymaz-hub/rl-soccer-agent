@@ -95,7 +95,7 @@ env = SoccerImitationEnv(real_player_df, ball_df, [opp1_df, opp2_df])
 
 
 # Modeli yükle
-model_path = "../models/soccer_ppo_agent_20250803_114305"
+model_path = "../models/soccer_ppo_agent_20250803_183312"
 model_name = os.path.basename(model_path) 
 
 model = PPO.load(model_path, env=env)
