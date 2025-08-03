@@ -5,6 +5,9 @@ import pandas as pd
 from stable_baselines3 import PPO
 import os
 from datetime import datetime
+from stable_baselines3.common.monitor import Monitor
+
+
 
 class SoccerImitationEnv(gym.Env):
     def __init__(self, real_data, ball_data, opp_data):
@@ -16,12 +19,16 @@ class SoccerImitationEnv(gym.Env):
         self.current_frame = 0
         
         # Observation: [agent_x, agent_y, ball_x, ball_y, opp1_x, opp1_y, opp2_x, opp2_y]
+
         self.observation_space = spaces.Box(
-            low=-np.inf, high=np.inf, shape=(8,), dtype=np.float32
+            low=-4000, high=4000, shape=(8,), dtype=np.float32
         )
         
-        # Actions: 8 yön + durma
-        self.action_space = spaces.Discrete(9)
+        self.action_space = spaces.Box(
+            low=np.array([-1.0, -1.0, -180.0], dtype=np.float32),
+            high=np.array([1.0, 1.0, 180.0], dtype=np.float32),
+            dtype=np.float32
+        )
         
         # Başlangıç pozisyonu
         self.agent_pos = np.array([
@@ -52,35 +59,37 @@ class SoccerImitationEnv(gym.Env):
         return np.concatenate([self.agent_pos, ball_pos, opp_pos]).astype(np.float32)
 
     def step(self, action):
-        # Hareket haritası
-        move_map = {
-            0: np.array([0, 0]),
-            1: np.array([0, 1]),
-            2: np.array([1, 0]),
-            3: np.array([0, -1]),
-            4: np.array([-1, 0]),
-            5: np.array([1, 1]),
-            6: np.array([1, -1]),
-            7: np.array([-1, -1]),
-            8: np.array([-1, 1])
-        }
-        
-        # Agent pozisyonunu güncelle
-        action = int(action)  
-        self.agent_pos += move_map[action] * 10
-        
+        # Continuous action: [x_direction, y_direction, rotation_angle]
+        x_dir = float(action[0])      # -1 ile 1 arası
+        y_dir = float(action[1])      # -1 ile 1 arası
+        rotation = float(action[2])   # -180 ile 180 arası (şimdilik kullanmayabilirsin)
+
+        # Normalize edilirse daha düzgün olur (opsiyonel)
+        # vec = np.array([x_dir, y_dir], dtype=np.float32)
+        # norm = np.linalg.norm(vec)
+        # if norm > 1:
+        #     vec /= norm
+        # x_dir, y_dir = vec
+
+        # Pozisyonu güncelle
+        speed = 300.0
+        self.agent_pos[0] += x_dir * speed
+        self.agent_pos[1] += y_dir * speed
+
         # Ödül: gerçek oyuncuya yakın olma
         idx_real = min(self.current_frame, len(self.real_data) - 1)
         real_pos = self.real_data.iloc[idx_real][["position_x", "position_y"]].values
         pos_error = np.linalg.norm(self.agent_pos - real_pos)
-        reward = -pos_error
-        
+        reward = -pos_error/1000
+        reward = np.clip(reward, -10, 10)
+
         # Frame ilerlet
         self.current_frame += 1
         terminated = self.current_frame >= len(self.real_data) - 1
         truncated = False
-        
+
         return self._get_obs(), reward, terminated, truncated, {}
+
 
 # -----------------------------
 # Örnek kullanım
@@ -90,21 +99,40 @@ ball_df = pd.read_csv("../data/ball/ball_clean.csv")
 opp1_df = pd.read_csv("../data/players/player_1/tracker_1_clean.csv")
 opp2_df = pd.read_csv("../data/players/player_3/tracker_14_clean.csv")
 
+
+log_dir = "../logs/"
+os.makedirs(log_dir, exist_ok=True)
+
+# Zaman damgası
+timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+# Monitor log dosyası (timestamp'lı)
+monitor_filename = os.path.join(log_dir, f"monitor_{timestamp}")
+
+# Orijinal env
 env = SoccerImitationEnv(real_player_df, ball_df, [opp1_df, opp2_df])
 
-model = PPO("MlpPolicy", env, verbose=1)
-model.learn(total_timesteps=50000)
+# Monitor ile sar (EĞİTİM ÖNCESİ)
+env = Monitor(env, filename=monitor_filename)
 
-# Kayıt klasörü
+# PPO modelini başlat
+model = PPO(
+    "MlpPolicy",
+    env,
+    verbose=1,
+)
+
+# Eğit
+model.learn(total_timesteps=50000, tb_log_name="soccer_imitation")
+
+# Model kayıt klasörü
 save_dir = "../models"
-
-# Eğer klasör yoksa oluştur
 os.makedirs(save_dir, exist_ok=True)
 
-# Zaman damgası ekle
-timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+# Model dosya adı
 model_filename = f"soccer_ppo_agent_{timestamp}"
 
 # Kaydet
 model.save(os.path.join(save_dir, model_filename))
 print(f"✅ Model kaydedildi: {model_filename}")
+print(f"✅ Monitor log kaydedildi: {monitor_filename}")

@@ -19,8 +19,18 @@ class SoccerImitationEnv(gym.Env):
         self.opp_data = opp_data
         self.current_frame = 0
 
-        self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(8,), dtype=np.float32)
-        self.action_space = spaces.Discrete(9)
+        # Observation: [agent_x, agent_y, ball_x, ball_y, opp1_x, opp1_y, opp2_x, opp2_y]
+        #low ve high değerleri bu 8 boyut için tek olarak verildi. Yani tüm değerrler -4000 ile 
+        # 4000 arasında kabul edildi.Ama istersek bunu da np.array ile tek tek de verebiliriz.
+        self.observation_space = spaces.Box(low=-4000, high=4000, shape=(8,), dtype=np.float32)
+
+        self.action_space = spaces.Box(
+            low=np.array([-1.0, -1.0, -180.0], dtype=np.float32),
+            high=np.array([1.0, 1.0, 180.0], dtype=np.float32),
+            dtype=np.float32
+        )
+
+        # Başlangıç pozisyonu
         self.agent_pos = np.array(
             [real_data.iloc[0]["position_x"], real_data.iloc[0]["position_y"]],
             dtype=np.float32
@@ -44,24 +54,30 @@ class SoccerImitationEnv(gym.Env):
         return np.concatenate([self.agent_pos, ball_pos, opp_pos]).astype(np.float32)
 
     def step(self, action):
-        action = int(action)
-        move_map = {
-            0: np.array([0, 0]),
-            1: np.array([0, 1]),
-            2: np.array([1, 0]),
-            3: np.array([0, -1]),
-            4: np.array([-1, 0]),
-            5: np.array([1, 1]),
-            6: np.array([1, -1]),
-            7: np.array([-1, -1]),
-            8: np.array([-1, 1])
-        }
-        self.agent_pos += move_map[action] * 10
+        # Continuous action: [x_direction, y_direction, rotation_angle]
+        x_dir = float(action[0])      # -1 ile 1 arası
+        y_dir = float(action[1])      # -1 ile 1 arası
+        rotation = float(action[2])   # -180 ile 180 arası (şimdilik kullanmayabilirsin)
 
-        idx_real = min(self.current_frame, len(self.real_data)-1)
+        # Normalize edilirse daha düzgün olur (opsiyonel)
+        # vec = np.array([x_dir, y_dir], dtype=np.float32)
+        # norm = np.linalg.norm(vec)
+        # if norm > 1:
+        #     vec /= norm
+        # x_dir, y_dir = vec
+
+        # Pozisyonu güncelle
+        speed = 300.0
+        self.agent_pos[0] += x_dir * speed
+        self.agent_pos[1] += y_dir * speed
+
+        # Ödül: gerçek oyuncuya yakın olma
+        idx_real = min(self.current_frame, len(self.real_data) - 1)
         real_pos = self.real_data.iloc[idx_real][["position_x", "position_y"]].values
-        reward = -np.linalg.norm(self.agent_pos - real_pos)
+        pos_error = np.linalg.norm(self.agent_pos - real_pos)
+        reward = -pos_error
 
+        # Frame ilerlet
         self.current_frame += 1
         terminated = self.current_frame >= len(self.real_data) - 1
         truncated = False
@@ -76,8 +92,10 @@ opp2_df = pd.read_csv("../data/players/player_3/tracker_14_clean.csv")
 
 env = SoccerImitationEnv(real_player_df, ball_df, [opp1_df, opp2_df])
 
+
+
 # Modeli yükle
-model_path = "../models/soccer_ppo_agent_20250802_135622"
+model_path = "../models/soccer_ppo_agent_20250803_114305"
 model_name = os.path.basename(model_path) 
 
 model = PPO.load(model_path, env=env)
